@@ -37,7 +37,7 @@ target "docker-metadata-action" {}
 target _base {
   inherits = ["_common", "docker-metadata-action"]
   output = ["type=docker"]
-  platforms = ["linux/arm64", "linux/amd64"]
+  platforms = ["linux/arm64", "linux/amd64", "linux/riscv64"]
   attest = [
     {
       type = "provenance",
@@ -52,6 +52,8 @@ target _base {
 target jcat {
   inherits = ["_base"]
   context = "tools/jcat"
+  # tinygo/tinygo has no linux/riscv64 image
+  platforms = ["linux/arm64", "linux/amd64"]
   output = ["type=image,name=docker/jcat"]
 }
 
@@ -89,6 +91,8 @@ target mcp-gateway-dind {
   inherits = ["_base"]
   context = "."
   target = "mcp-gateway-dind"
+  # the pinned docker:dind digest has no linux/riscv64 image
+  platforms = ["linux/arm64", "linux/amd64"]
   output = [
     "type=image,name=docker/mcp-gateway:dind",
   ]
