@@ -100,6 +100,35 @@ func (NoopClient) SubmitAudit(_ context.Context, _ AuditEvent) error {
 	return nil
 }
 
+// DenyAllClient always denies. It is installed when the governance
+// state is unknown (the feature probe failed): the gateway cannot
+// tell whether a policy should apply, so nothing is allowed rather
+// than everything.
+type DenyAllClient struct{}
+
+// denyAllReason explains a denial produced without asking the policy
+// backend.
+const denyAllReason = "policy unavailable: governance feature probe failed"
+
+// Evaluate always returns a denied decision.
+func (DenyAllClient) Evaluate(_ context.Context, _ Request) (Decision, error) {
+	return Decision{Allowed: false, Reason: denyAllReason}, nil
+}
+
+// EvaluateBatch returns denied decisions for all requests.
+func (DenyAllClient) EvaluateBatch(_ context.Context, reqs []Request) ([]Decision, error) {
+	decisions := make([]Decision, len(reqs))
+	for i := range decisions {
+		decisions[i] = Decision{Allowed: false, Reason: denyAllReason}
+	}
+	return decisions, nil
+}
+
+// SubmitAudit ignores audit events for the deny-all client.
+func (DenyAllClient) SubmitAudit(_ context.Context, _ AuditEvent) error {
+	return nil
+}
+
 // NewDefaultClient returns a policy client appropriate for the current context.
 func NewDefaultClient(ctx context.Context) Client {
 	if !desktop.IsRunningInDockerDesktop(ctx) {
@@ -107,7 +136,15 @@ func NewDefaultClient(ctx context.Context) Client {
 	}
 	// Check if governance feature is enabled
 	enabled, err := desktop.CheckFeatureFlagIsEnabled(ctx, "MCPGovernance")
-	if err != nil || !enabled {
+	if err != nil {
+		// Governance is configured but its state could not be read.
+		// That is not the same as governance being disabled: fail
+		// closed instead of installing the allow-all client.
+		log.Logf("MCP governance feature probe failed: %v; denying all policy checks", err)
+		return DenyAllClient{}
+	}
+	if !enabled {
+		// Governance is explicitly disabled: no policy applies.
 		return NoopClient{}
 	}
 	// Log that governance is enabled (only when ON, silent when OFF)
