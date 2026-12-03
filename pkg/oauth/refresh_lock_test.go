@@ -76,28 +76,81 @@ func (s *rotatingAuthServer) refresh(_ context.Context, token *oauth2.Token) (*o
 	}, nil
 }
 
+// responseGap is the time between two responses of previousTokenAuthServer.
+const responseGap = 2 * time.Millisecond
+
+// previousTokenAuthServer rotates refresh tokens like Cloudflare's
+// workers-oauth-provider: it accepts the newest refresh token and the one that
+// was used for the last refresh. Several refreshes with the same refresh token
+// therefore all succeed, and each one returns a different new refresh token.
+//
+// It answers in the reverse order of processing, responseGap apart: the
+// request it processes first gets its response last. When several processes
+// refresh at the same time, the token stored last is then the oldest one
+// issued, which the server no longer accepts.
+type previousTokenAuthServer struct {
+	mu       sync.Mutex
+	current  string
+	previous string
+	issued   int
+	calls    atomic.Int32
+	// firstResponseDelay is the response delay of the first processed request.
+	firstResponseDelay time.Duration
+}
+
+func (s *previousTokenAuthServer) refresh(_ context.Context, token *oauth2.Token) (*oauth2.Token, error) {
+	s.calls.Add(1)
+
+	s.mu.Lock()
+	if token.RefreshToken != s.current && token.RefreshToken != s.previous {
+		s.mu.Unlock()
+		return nil, errors.New("invalid_grant")
+	}
+	s.issued++
+	issued := s.issued
+	s.previous = token.RefreshToken
+	s.current = fmt.Sprintf("refresh-%d", issued)
+	s.mu.Unlock()
+
+	time.Sleep(max(0, s.firstResponseDelay-time.Duration(issued-1)*responseGap))
+	return &oauth2.Token{
+		AccessToken:  fmt.Sprintf("access-%d", issued),
+		RefreshToken: fmt.Sprintf("refresh-%d", issued),
+		Expiry:       time.Now().Add(time.Hour),
+	}, nil
+}
+
+func (s *previousTokenAuthServer) accepts(refreshToken string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return refreshToken == s.current || refreshToken == s.previous
+}
+
 func expiredToken() *oauth2.Token {
 	return &oauth2.Token{AccessToken: "access-0", RefreshToken: "refresh-0", Expiry: time.Now().Add(-time.Minute)}
 }
 
-func TestRefreshStoredToken_ConcurrentGatewaysRefreshOnce(t *testing.T) {
-	// given
-	useTempRefreshLockDir(t)
-	store := &memoryTokenStore{token: expiredToken()}
-	server := &rotatingAuthServer{validRefresh: "refresh-0"}
-	const gateways = 8
+// refreshFromGateways calls refreshStoredToken from several goroutines at the
+// same moment, each with its own lock handle, like gateway processes that wake
+// up at the same token expiry. It fails the test if any call returns an error
+// and returns how many calls stored a new token.
+func refreshFromGateways(
+	t *testing.T,
+	gateways int,
+	store *memoryTokenStore,
+	refresh func(context.Context, *oauth2.Token) (*oauth2.Token, error),
+) int32 {
+	t.Helper()
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	var refreshedCount atomic.Int32
 	errs := make(chan error, gateways)
-
-	// when
 	for range gateways {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			<-start
-			refreshed, err := refreshStoredToken(t.Context(), "atlassian-remote", store.load, server.refresh, store.save)
+			refreshed, err := refreshStoredToken(t.Context(), "atlassian-remote", store.load, refresh, store.save)
 			if refreshed {
 				refreshedCount.Add(1)
 			}
@@ -107,15 +160,43 @@ func TestRefreshStoredToken_ConcurrentGatewaysRefreshOnce(t *testing.T) {
 	close(start)
 	wg.Wait()
 	close(errs)
-
-	// then
 	for err := range errs {
 		require.NoError(t, err)
 	}
+	return refreshedCount.Load()
+}
+
+func TestRefreshStoredToken_ConcurrentGatewaysRefreshOnce(t *testing.T) {
+	// given
+	useTempRefreshLockDir(t)
+	store := &memoryTokenStore{token: expiredToken()}
+	server := &rotatingAuthServer{validRefresh: "refresh-0"}
+
+	// when
+	refreshedCount := refreshFromGateways(t, 8, store, server.refresh)
+
+	// then
 	assert.Equal(t, int32(1), server.calls.Load())
-	assert.Equal(t, int32(1), refreshedCount.Load())
+	assert.Equal(t, int32(1), refreshedCount)
 	assert.Equal(t, 1, store.saves)
 	assert.Equal(t, server.validRefresh, store.token.RefreshToken)
+}
+
+func TestRefreshStoredToken_StoredTokenIsAcceptedWhenResponsesArriveInReverseOrder(t *testing.T) {
+	// given
+	useTempRefreshLockDir(t)
+	store := &memoryTokenStore{token: expiredToken()}
+	const gateways = 8
+	server := &previousTokenAuthServer{current: "refresh-0", firstResponseDelay: gateways * responseGap}
+
+	// when
+	refreshedCount := refreshFromGateways(t, gateways, store, server.refresh)
+
+	// then
+	assert.Equal(t, int32(1), server.calls.Load())
+	assert.Equal(t, int32(1), refreshedCount)
+	assert.True(t, server.accepts(store.token.RefreshToken),
+		"the server does not accept the stored refresh token %s", store.token.RefreshToken)
 }
 
 func TestRefreshStoredToken_ValidTokenIsNotRefreshed(t *testing.T) {
