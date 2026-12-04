@@ -261,24 +261,83 @@ func TestRefreshStoredToken_ReleasesLockAfterFailedRefresh(t *testing.T) {
 	assert.Equal(t, "refresh-1", store.token.RefreshToken)
 }
 
-func TestRefreshStoredToken_GivesUpWhenLockIsHeldTooLong(t *testing.T) {
-	// given
-	dir := useTempRefreshLockDir(t)
-	other := flock.New(filepath.Join(dir, "atlassian-remote.lock"))
+// useShortRefreshLockTimeout shortens the wait for the refresh lock.
+func useShortRefreshLockTimeout(t *testing.T) {
+	t.Helper()
+	previous := refreshLockTimeout
+	refreshLockTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { refreshLockTimeout = previous })
+}
+
+// holdRefreshLock takes the refresh lock of a server, like another gateway
+// process that is refreshing its token, until the test ends.
+func holdRefreshLock(t *testing.T, dir, serverName string) {
+	t.Helper()
+	other := flock.New(filepath.Join(dir, serverName+".lock"))
 	locked, err := other.TryLock()
 	require.NoError(t, err)
 	require.True(t, locked)
 	t.Cleanup(func() { _ = other.Unlock() })
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
+}
+
+func TestRefreshStoredToken_GivesUpWhenLockIsHeldTooLong(t *testing.T) {
+	// given
+	dir := useTempRefreshLockDir(t)
+	useShortRefreshLockTimeout(t)
+	holdRefreshLock(t, dir, "atlassian-remote")
 	store := &memoryTokenStore{token: expiredToken()}
 	server := &rotatingAuthServer{validRefresh: "refresh-0"}
 
 	// when
-	_, err = refreshStoredToken(ctx, "atlassian-remote", store.load, server.refresh, store.save)
+	_, err := refreshStoredToken(t.Context(), "atlassian-remote", store.load, server.refresh, store.save)
 
 	// then
-	require.ErrorContains(t, err, "waiting for OAuth refresh lock for atlassian-remote")
+	require.ErrorContains(t, err,
+		"another process still holds the OAuth refresh lock for atlassian-remote, no token request was sent")
+	assert.Equal(t, int32(0), server.calls.Load())
+	assert.Equal(t, 0, store.saves)
+}
+
+func TestRefreshStoredToken_UsesTokenStoredByLockHolderWhenLockWaitEnds(t *testing.T) {
+	// given
+	dir := useTempRefreshLockDir(t)
+	useShortRefreshLockTimeout(t)
+	holdRefreshLock(t, dir, "atlassian-remote")
+	store := &memoryTokenStore{token: expiredToken()}
+	server := &rotatingAuthServer{validRefresh: "refresh-0"}
+	holderStored := make(chan error, 1)
+	time.AfterFunc(50*time.Millisecond, func() {
+		holderStored <- store.save(&oauth2.Token{AccessToken: "access-1", RefreshToken: "refresh-1", Expiry: time.Now().Add(time.Hour)})
+	})
+
+	// when
+	refreshed, err := refreshStoredToken(t.Context(), "atlassian-remote", store.load, server.refresh, store.save)
+
+	// then
+	require.NoError(t, <-holderStored)
+	require.NoError(t, err)
+	assert.False(t, refreshed)
+	assert.Equal(t, int32(0), server.calls.Load())
+	assert.Equal(t, 1, store.saves)
+	assert.Equal(t, "refresh-1", store.token.RefreshToken)
+}
+
+func TestRefreshStoredToken_DoesNotUseStoredTokenWhenContextEndsDuringLockWait(t *testing.T) {
+	// given
+	dir := useTempRefreshLockDir(t)
+	holdRefreshLock(t, dir, "atlassian-remote")
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	valid := &oauth2.Token{AccessToken: "access-1", RefreshToken: "refresh-1", Expiry: time.Now().Add(time.Hour)}
+	store := &memoryTokenStore{token: valid}
+	server := &rotatingAuthServer{validRefresh: "refresh-1"}
+
+	// when
+	refreshed, err := refreshStoredToken(ctx, "atlassian-remote", store.load, server.refresh, store.save)
+
+	// then
+	require.ErrorContains(t, err, "another process still holds the OAuth refresh lock for atlassian-remote")
+	assert.False(t, refreshed)
 	assert.Equal(t, int32(0), server.calls.Load())
 	assert.Equal(t, 0, store.saves)
 }

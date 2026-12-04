@@ -16,9 +16,6 @@ import (
 )
 
 const (
-	// refreshLockTimeout bounds how long a refresh waits for another process
-	// that is refreshing the same server's token.
-	refreshLockTimeout = 30 * time.Second
 	// refreshLockRetryDelay is the polling interval while waiting for the lock.
 	refreshLockRetryDelay = 50 * time.Millisecond
 	// refreshRequestTimeout bounds the token request made while holding the
@@ -26,6 +23,20 @@ const (
 	// processes. It is shorter than refreshLockTimeout.
 	refreshRequestTimeout = 20 * time.Second
 )
+
+// refreshLockTimeout bounds how long a refresh waits for another process
+// that is refreshing the same server's token.
+//
+// The time of one token request is enough in the usual case. A process that
+// gets the lock after a successful refresh finds a valid stored token and
+// releases the lock without a request, so the waiting times of several
+// processes do not add up. The wait runs out only when lock holders take
+// longer, for example when token requests hang or the credential store is
+// slow. Then refreshStoredToken reads the stored token once more without the
+// lock; if it is still not valid, Provider.Run tries again later.
+//
+// It is a variable so tests can shorten it.
+var refreshLockTimeout = 30 * time.Second
 
 // refreshLockDir returns the directory that holds the per-server refresh lock
 // files. It is a variable so tests can point it to a temporary directory.
@@ -52,6 +63,12 @@ var refreshLockDir = func() (string, error) {
 // others then load the stored token, see that it is still valid, and use it
 // without calling the authorization server. refreshed reports whether this call
 // stored a new token. Errors from load and save are returned as they are.
+//
+// If the wait for the lock runs out, the lock holder may already have stored a
+// new token and still be busy, for example while the credential helper removes
+// a legacy entry. A valid stored token is then handled as if this process had
+// got the lock and found that token, so that the caller still reloads its
+// connection. If ctx has ended, the stored token is not read.
 func refreshStoredToken(
 	ctx context.Context,
 	serverName string,
@@ -61,6 +78,12 @@ func refreshStoredToken(
 ) (refreshed bool, err error) {
 	unlock, err := lockRefresh(ctx, serverName)
 	if err != nil {
+		if ctx.Err() == nil {
+			if token, loadErr := load(); loadErr == nil && token.Valid() {
+				log.Logf("- Stored token for %s was refreshed by another process that still holds the lock, skipping refresh", serverName)
+				return false, nil
+			}
+		}
 		return false, err
 	}
 	defer unlock()
@@ -110,7 +133,7 @@ func lockRefresh(ctx context.Context, serverName string) (func(), error) {
 		log.Logf("! Cannot use OAuth refresh lock for %s, refreshing without it: %v", serverName, err)
 		return func() {}, nil
 	case err != nil:
-		return nil, fmt.Errorf("waiting for OAuth refresh lock for %s: %w", serverName, err)
+		return nil, fmt.Errorf("another process still holds the OAuth refresh lock for %s, no token request was sent: %w", serverName, err)
 	case !locked:
 		return nil, fmt.Errorf("could not take OAuth refresh lock for %s", serverName)
 	}
