@@ -271,12 +271,6 @@ func (p *Provider) refreshTokenCommunity(ctx context.Context) error {
 		return err
 	}
 
-	// Get current token from docker pass
-	token, err := GetTokenFromDockerPass(ctx, p.name)
-	if err != nil {
-		return fmt.Errorf("failed to retrieve token from docker pass: %w", err)
-	}
-
 	// Refresh token using oauth2 library.
 	// The redirect URI value does not matter for refresh token grants -- the
 	// Go oauth2 library does not include redirect_uri in the token refresh
@@ -289,19 +283,36 @@ func (p *Provider) refreshTokenCommunity(ctx context.Context) error {
 	// Inject proxy transport so the token endpoint is reachable through
 	// Docker Desktop's HTTP proxy when applicable, while blocking unsafe
 	// derived OAuth endpoints.
-	proxyCtx := context.WithValue(ctx, oauth2.HTTPClient, NewCredentialHTTPClient(ctx, 0))
+	httpClient := NewCredentialHTTPClient(ctx, 0)
 
-	refreshedToken, err := config.TokenSource(proxyCtx, token).Token()
+	// Read, refresh and save under a lock shared by all gateway processes,
+	// so that only one of them uses the current refresh token.
+	refreshed, err := refreshStoredToken(ctx, p.name,
+		func() (*oauth2.Token, error) {
+			token, err := GetTokenFromDockerPass(ctx, p.name)
+			if err != nil {
+				return nil, fmt.Errorf("failed to retrieve token from docker pass: %w", err)
+			}
+			return token, nil
+		},
+		func(refreshCtx context.Context, token *oauth2.Token) (*oauth2.Token, error) {
+			proxyCtx := context.WithValue(refreshCtx, oauth2.HTTPClient, httpClient)
+			return config.TokenSource(proxyCtx, token).Token()
+		},
+		func(token *oauth2.Token) error {
+			if err := SaveTokenToDockerPass(ctx, p.name, token); err != nil {
+				return fmt.Errorf("failed to save refreshed token to docker pass: %w", err)
+			}
+			return nil
+		},
+	)
 	if err != nil {
-		return fmt.Errorf("token refresh failed: %w", err)
+		return err
 	}
 
-	// Save refreshed token to docker pass
-	if err := SaveTokenToDockerPass(ctx, p.name, refreshedToken); err != nil {
-		return fmt.Errorf("failed to save refreshed token to docker pass: %w", err)
+	if refreshed {
+		log.Logf("- Successfully refreshed token for %s (docker pass)", p.name)
 	}
-
-	log.Logf("- Successfully refreshed token for %s (docker pass)", p.name)
 	return nil
 }
 
@@ -321,12 +332,7 @@ func (p *Provider) refreshTokenCE(ctx context.Context) error {
 		return err
 	}
 
-	// Get current token and create token store
 	tokenStore := NewTokenStore(rwHelper)
-	token, err := tokenStore.Retrieve(dcrClient)
-	if err != nil {
-		return fmt.Errorf("failed to retrieve token: %w", err)
-	}
 
 	// Refresh token using oauth2 library
 	provider := NewDCRProvider(dcrClient, DefaultRedirectURI)
@@ -335,19 +341,36 @@ func (p *Provider) refreshTokenCE(ctx context.Context) error {
 	// Inject proxy transport so the token endpoint is reachable through
 	// Docker Desktop's HTTP proxy when applicable, while blocking unsafe
 	// derived OAuth endpoints.
-	proxyCtx := context.WithValue(ctx, oauth2.HTTPClient, NewCredentialHTTPClient(ctx, 0))
+	httpClient := NewCredentialHTTPClient(ctx, 0)
 
-	// TokenSource automatically refreshes using refresh_token
-	refreshedToken, err := config.TokenSource(proxyCtx, token).Token()
+	// Read, refresh and save under a lock shared by all gateway processes,
+	// so that only one of them uses the current refresh token.
+	refreshed, err := refreshStoredToken(ctx, p.name,
+		func() (*oauth2.Token, error) {
+			token, err := tokenStore.Retrieve(dcrClient)
+			if err != nil {
+				return nil, fmt.Errorf("failed to retrieve token: %w", err)
+			}
+			return token, nil
+		},
+		func(refreshCtx context.Context, token *oauth2.Token) (*oauth2.Token, error) {
+			// TokenSource automatically refreshes using refresh_token
+			proxyCtx := context.WithValue(refreshCtx, oauth2.HTTPClient, httpClient)
+			return config.TokenSource(proxyCtx, token).Token()
+		},
+		func(token *oauth2.Token) error {
+			if err := tokenStore.Save(dcrClient, token); err != nil {
+				return fmt.Errorf("failed to save refreshed token: %w", err)
+			}
+			return nil
+		},
+	)
 	if err != nil {
-		return fmt.Errorf("token refresh failed: %w", err)
+		return err
 	}
 
-	// Save refreshed token
-	if err := tokenStore.Save(dcrClient, refreshedToken); err != nil {
-		return fmt.Errorf("failed to save refreshed token: %w", err)
+	if refreshed {
+		log.Logf("- Successfully refreshed token for %s", p.name)
 	}
-
-	log.Logf("- Successfully refreshed token for %s", p.name)
 	return nil
 }
