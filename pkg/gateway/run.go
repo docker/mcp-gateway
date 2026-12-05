@@ -254,10 +254,7 @@ func (g *Gateway) Run(ctx context.Context) error {
 		log.Log("- Interceptors enabled:", strings.Join(g.Interceptors, ", "))
 	}
 
-	g.mcpServer = mcp.NewServer(&mcp.Implementation{
-		Name:    "Docker AI MCP Gateway",
-		Version: "2.0.1",
-	}, &mcp.ServerOptions{
+	serverOptions := &mcp.ServerOptions{
 		SubscribeHandler: func(_ context.Context, req *mcp.SubscribeRequest) error {
 			log.Log("- Client subscribed to URI:", req.Params.URI)
 			// The MCP SDK doesn't provide ServerSession in SubscribeHandler because it already
@@ -307,10 +304,18 @@ func (g *Gateway) Run(ctx context.Context) error {
 		HasPrompts:   true,
 		HasResources: true,
 		HasTools:     true,
-	})
+	}
+	skillsMiddleware := g.configureSkills(serverOptions, os.Getenv("DOCKER_MCP_SKILLS_SERVERS"))
+	g.mcpServer = mcp.NewServer(&mcp.Implementation{
+		Name: "Docker AI MCP Gateway", Version: "2.0.1",
+	}, serverOptions)
 
 	// Add interceptor middleware to the server (includes telemetry)
 	middlewares := interceptors.Callbacks(g.LogCalls, g.BlockSecrets, g.OAuthInterceptorEnabled, parsedInterceptors)
+
+	if skillsMiddleware != nil {
+		middlewares = append(middlewares, skillsMiddleware)
+	}
 
 	// Add profile loading middleware for initialize method
 	if g.UseProfiles {
@@ -428,7 +433,9 @@ func (g *Gateway) Run(ctx context.Context) error {
 
 					if err := g.reloadConfiguration(ctx, configuration, nil, nil); err != nil {
 						log.Logf("> Unable to list capabilities: %s", err)
+						g.configurationMu.Lock()
 						g.configuration = configuration
+						g.configurationMu.Unlock()
 						continue
 					}
 				}
@@ -848,7 +855,9 @@ func (g *Gateway) SetMCPServer(server *mcp.Server) {
 // ReloadConfiguration reloads the gateway configuration and capabilities
 // This is useful for programmatic configuration updates
 func (g *Gateway) ReloadConfiguration(ctx context.Context, configuration Configuration, serverNames []string, clientConfig *clientConfig) error {
+	g.configurationMu.Lock()
 	g.configuration = configuration
+	g.configurationMu.Unlock()
 	return g.reloadConfiguration(ctx, configuration, serverNames, clientConfig)
 }
 

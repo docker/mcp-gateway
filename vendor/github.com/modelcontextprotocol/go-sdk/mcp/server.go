@@ -58,6 +58,7 @@ type Server struct {
 
 // ServerOptions is used to configure behavior of the server.
 type ServerOptions struct {
+	GatewaySkillsHandler GatewaySkillsHandler
 	// Optional instructions for connected clients.
 	Instructions string
 	// Logger may be set to a non-nil value to enable logging of server activity.
@@ -1346,6 +1347,8 @@ func (s *Server) AddReceivingMiddleware(middleware ...Middleware) {
 // TODO(rfindley): actually load and validate the protocol schema, rather than
 // curating these method flags.
 var serverMethodInfos = map[string]methodInfo{
+	"skills/list":                newServerMethodInfo(serverSessionMethod((*ServerSession).gatewaySkillsList), missingParamsOK),
+	"skills/get":                 newServerMethodInfo(serverSessionMethod((*ServerSession).gatewaySkillsGet), 0),
 	methodComplete:               newServerMethodInfo(serverMethod((*Server).complete), 0),
 	methodInitialize:             initializeMethodInfo(),
 	methodPing:                   newServerMethodInfo(serverSessionMethod((*ServerSession).ping), missingParamsOK),
