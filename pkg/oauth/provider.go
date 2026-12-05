@@ -29,8 +29,9 @@ func NewDCRProvider(dcrClient dcr.Client, redirectURL string) *DCRProvider {
 		ClientSecret: "", // Public client - no secret
 		RedirectURL:  redirectURL,
 		Endpoint: oauth2.Endpoint{
-			AuthURL:  dcrClient.AuthorizationEndpoint,
-			TokenURL: dcrClient.TokenEndpoint,
+			AuthStyle: oauth2.AuthStyleInParams,
+			AuthURL:   dcrClient.AuthorizationEndpoint,
+			TokenURL:  dcrClient.TokenEndpoint,
 		},
 		Scopes: dcrClient.RequiredScopes,
 	}
