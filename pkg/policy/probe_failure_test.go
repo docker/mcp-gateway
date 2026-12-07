@@ -85,6 +85,42 @@ func startFakeDesktop(t *testing.T, b *fakeDesktopBackend) {
 	})
 }
 
+// auditRecordingClient records audit events for the deny-all audit test.
+type auditRecordingClient struct {
+	events []AuditEvent
+}
+
+func (*auditRecordingClient) Evaluate(context.Context, Request) (Decision, error) {
+	return Decision{Allowed: true}, nil
+}
+
+func (*auditRecordingClient) EvaluateBatch(context.Context, []Request) ([]Decision, error) {
+	return nil, nil
+}
+
+func (c *auditRecordingClient) SubmitAudit(_ context.Context, event AuditEvent) error {
+	c.events = append(c.events, event)
+	return nil
+}
+
+func TestDenyAllClientForwardsAuditWithDenyReason(t *testing.T) {
+	recorder := &auditRecordingClient{}
+	client := DenyAllClient{AuditClient: recorder}
+
+	err := client.SubmitAudit(context.Background(), AuditEvent{
+		Trigger:    ActionInvoke,
+		ServerName: "demo",
+		ToolName:   "dangerous_tool",
+		Result:     AuditResultAllowed,
+		Reason:     "caller supplied reason",
+	})
+	require.NoError(t, err)
+	require.Len(t, recorder.events, 1)
+	require.Equal(t, AuditResultDenied, recorder.events[0].Result)
+	require.Equal(t, AuditOutcomePolicyError, recorder.events[0].OutcomeReason)
+	require.Equal(t, DenyAllReason, recorder.events[0].Reason)
+}
+
 // TestNewDefaultClientGovernanceProbe covers the three answers the
 // MCPGovernance feature probe can produce. An unreadable probe result
 // means the governance state is unknown, so it must not install the

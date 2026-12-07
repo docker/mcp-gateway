@@ -257,18 +257,19 @@ func (g *Gateway) filterToolCapabilitiesByPolicy(ctx context.Context, configurat
 	}
 
 	toolAllowed := make([]bool, len(caps.Tools))
-	if g.policyClient != nil && len(caps.Tools) > 0 {
+	policyClient := g.getPolicyClient()
+	if policyClient != nil && len(caps.Tools) > 0 {
 		requests := make([]policy.Request, len(caps.Tools))
 		for i, tool := range caps.Tools {
 			requests[i] = configuration.policyRequest(
 				tool.ServerName, tool.Tool.Name, policy.ActionLoad,
 			)
 		}
-		decisions, err := g.policyClient.EvaluateBatch(ctx, requests)
+		decisions, err := policyClient.EvaluateBatch(ctx, requests)
 		decisions, err = policycli.NormalizeBatchDecisions(requests, decisions, err)
 		for i, req := range requests {
 			event := buildAuditEvent(req, decisions[i], nil, nil)
-			submitAuditEvent(g.policyClient, event)
+			submitAuditEvent(policyClient, event)
 		}
 		if err != nil {
 			// Fail-closed: deny all tools on batch error.
@@ -305,18 +306,19 @@ func (g *Gateway) filterPromptCapabilitiesByPolicy(ctx context.Context, configur
 	}
 
 	promptAllowed := make([]bool, len(caps.Prompts))
-	if g.policyClient != nil && len(caps.Prompts) > 0 {
+	policyClient := g.getPolicyClient()
+	if policyClient != nil && len(caps.Prompts) > 0 {
 		requests := make([]policy.Request, len(caps.Prompts))
 		for i, prompt := range caps.Prompts {
 			requests[i] = configuration.policyRequest(
 				prompt.ServerName, prompt.Prompt.Name, policy.ActionPrompt,
 			)
 		}
-		decisions, err := g.policyClient.EvaluateBatch(ctx, requests)
+		decisions, err := policyClient.EvaluateBatch(ctx, requests)
 		decisions, err = policycli.NormalizeBatchDecisions(requests, decisions, err)
 		for i, req := range requests {
 			event := buildAuditEvent(req, decisions[i], nil, nil)
-			submitAuditEvent(g.policyClient, event)
+			submitAuditEvent(policyClient, event)
 		}
 		if err != nil {
 			log.Logf("batch policy check failed for prompts: %v (denying all)", err)

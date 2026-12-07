@@ -64,6 +64,7 @@ type Gateway struct {
 	clientPool     *clientPool
 	mcpServer      *mcp.Server
 	policyClient   policy.Client
+	policyClientMu sync.RWMutex
 	health         health.State
 	oauthProviders map[string]*oauth.Provider
 	providersMu    sync.RWMutex
@@ -132,8 +133,20 @@ func NewGateway(config Config, docker docker.Client) *Gateway {
 	return g
 }
 
+func (g *Gateway) getPolicyClient() policy.Client {
+	g.policyClientMu.RLock()
+	defer g.policyClientMu.RUnlock()
+	return g.policyClient
+}
+
+func (g *Gateway) setPolicyClient(client policy.Client) {
+	g.policyClientMu.Lock()
+	g.policyClient = client
+	g.policyClientMu.Unlock()
+}
+
 func (g *Gateway) filterByPolicy(ctx context.Context, cfg *Configuration) {
-	if err := cfg.FilterByPolicy(ctx, g.policyClient); err != nil {
+	if err := cfg.FilterByPolicy(ctx, g.getPolicyClient()); err != nil {
 		log.Log("policy filtering failed:", err)
 	}
 }
@@ -142,8 +155,17 @@ func (g *Gateway) Run(ctx context.Context) error {
 	// Initialize telemetry
 	telemetry.Init()
 
-	if g.policyClient == nil {
-		g.policyClient = newPolicyClient(ctx)
+	if g.getPolicyClient() == nil {
+		client := newPolicyClient(ctx)
+		g.setPolicyClient(client)
+		if denyAll, ok := client.(policy.DenyAllClient); ok {
+			submitAuditEvent(client, policy.AuditEvent{
+				Result:        policy.AuditResultDenied,
+				OutcomeReason: policy.AuditOutcomePolicyError,
+				Reason:        denyAll.EvaluationReason(),
+				Timestamp:     time.Now().UTC().Format(time.RFC3339),
+			})
+		}
 	}
 
 	// Set up log file redirection if specified
@@ -419,6 +441,18 @@ func (g *Gateway) Run(ctx context.Context) error {
 				case configuration := <-configurationUpdates:
 					log.Log("> Configuration updated, reloading...")
 
+					if _, denyAll := g.getPolicyClient().(policy.DenyAllClient); denyAll {
+						log.Log("> Re-probing governance policy after configuration update...")
+						// If Desktop itself is no longer reachable, NewDefaultClient would
+						// return the allow-all NoopClient. Keep the deny-all client in that
+						// case: a gateway that started under Desktop must not become
+						// unrestricted just because /ping also failed during a reload.
+						if desktop.IsRunningInDockerDesktop(ctx) {
+							g.setPolicyClient(newPolicyClient(ctx))
+						} else {
+							log.Log("> Desktop is no longer reachable; keeping the deny-all policy")
+						}
+					}
 					g.filterByPolicy(ctx, &configuration)
 
 					if err := g.pullAndVerify(ctx, configuration); err != nil {

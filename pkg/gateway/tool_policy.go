@@ -39,11 +39,12 @@ func (e *invokePolicyError) Unwrap() error {
 // same policy and audit behavior.
 func (g *Gateway) withInvokePolicy(serverName, toolName string, next mcp.ToolHandler) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if g.policyClient != nil {
+		policyClient := g.getPolicyClient()
+		if policyClient != nil {
 			policyReq := g.configuration.policyRequest(serverName, toolName, policy.ActionInvoke)
-			decision, err := g.policyClient.Evaluate(ctx, policyReq)
+			decision, err := policyClient.Evaluate(ctx, policyReq)
 			event := buildAuditEvent(policyReq, decision, err, auditClientInfoFromSession(req.Session))
-			submitAuditEvent(g.policyClient, event)
+			submitAuditEvent(policyClient, event)
 			if err != nil {
 				return nil, &invokePolicyError{server: serverName, tool: toolName, cause: err}
 			}
