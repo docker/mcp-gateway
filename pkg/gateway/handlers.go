@@ -149,15 +149,16 @@ func (g *Gateway) mcpServerPromptHandler(serverName string, server *mcp.Server) 
 			return nil, fmt.Errorf("server %q not found in configuration", serverName)
 		}
 
-		if g.policyClient != nil {
+		policyClient := g.getPolicyClient()
+		if policyClient != nil {
 			policyReq := g.configuration.policyRequest(
 				serverConfig.Name,
 				req.Params.Name,
 				policy.ActionPrompt,
 			)
-			decision, err := g.policyClient.Evaluate(ctx, policyReq)
+			decision, err := policyClient.Evaluate(ctx, policyReq)
 			event := buildAuditEvent(policyReq, decision, err, auditClientInfoFromSession(req.Session))
-			submitAuditEvent(g.policyClient, event)
+			submitAuditEvent(policyClient, event)
 			if err != nil {
 				return nil, fmt.Errorf("policy check failed for prompt %s on server %s: %w", req.Params.Name, serverConfig.Name, err)
 			}

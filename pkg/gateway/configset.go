@@ -173,7 +173,7 @@ func configSetHandler(g *Gateway) mcp.ToolHandler {
 // self-hosted/no-governance noop client is not an authorization decision.
 func (g *Gateway) checkServerManagementAccess(ctx context.Context, policyReq policy.Request, session *mcp.ServerSession) error {
 	serverName := policyReq.Server
-	if !slices.Contains(g.configuration.ServerNames(), serverName) && !hasEnforcingPolicy(g.policyClient) {
+	if !slices.Contains(g.configuration.ServerNames(), serverName) && !hasEnforcingPolicy(g.getPolicyClient()) {
 		return fmt.Errorf("server %q is not enabled and no enforcing policy is available to authorize catalog access", serverName)
 	}
 
@@ -204,12 +204,13 @@ func hasEnforcingPolicy(client policy.Client) bool {
 // it must build the request from the profile's configuration to avoid the
 // missing-server branch in Configuration.policyRequest.
 func (g *Gateway) checkServerLoadPolicy(ctx context.Context, policyReq policy.Request, session *mcp.ServerSession) error {
-	if g.policyClient == nil {
+	policyClient := g.getPolicyClient()
+	if policyClient == nil {
 		return nil
 	}
-	decision, err := g.policyClient.Evaluate(ctx, policyReq)
+	decision, err := policyClient.Evaluate(ctx, policyReq)
 	event := buildAuditEvent(policyReq, decision, err, auditClientInfoFromSession(session))
-	submitAuditEvent(g.policyClient, event)
+	submitAuditEvent(policyClient, event)
 	if err != nil {
 		return fmt.Errorf("policy check failed for server %q: %w", policyReq.Server, err)
 	}

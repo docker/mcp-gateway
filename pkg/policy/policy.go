@@ -100,6 +100,68 @@ func (NoopClient) SubmitAudit(_ context.Context, _ AuditEvent) error {
 	return nil
 }
 
+// DenyAllClient always denies. It is installed when the governance
+// state is unknown (the feature probe failed): the gateway cannot
+// tell whether a policy should apply, so nothing is allowed rather
+// than everything.
+type DenyAllClient struct {
+	// AuditClient receives audit events for denied calls. It may be nil
+	// when no audit sink is available; in that case the event is logged.
+	AuditClient Client
+	// Reason overrides the default denial reason.
+	Reason string
+}
+
+// DenyAllReason explains a denial produced without asking the policy backend.
+const DenyAllReason = "policy unavailable: governance feature probe failed"
+
+// denialReason returns the configured reason or the default.
+func (c DenyAllClient) denialReason() string {
+	if c.Reason != "" {
+		return c.Reason
+	}
+	return DenyAllReason
+}
+
+// EvaluationReason exposes the reason used for denied evaluations.
+func (c DenyAllClient) EvaluationReason() string {
+	return c.denialReason()
+}
+
+// Evaluate always returns a denied decision.
+func (c DenyAllClient) Evaluate(_ context.Context, _ Request) (Decision, error) {
+	return Decision{Allowed: false, Reason: c.denialReason()}, nil
+}
+
+// EvaluateBatch returns denied decisions for all requests.
+func (c DenyAllClient) EvaluateBatch(_ context.Context, reqs []Request) ([]Decision, error) {
+	decisions := make([]Decision, len(reqs))
+	for i := range decisions {
+		decisions[i] = Decision{Allowed: false, Reason: c.denialReason()}
+	}
+	return decisions, nil
+}
+
+// SubmitAudit records a denial with the deny-all reason. When an audit
+// client is configured, the event is forwarded to it; otherwise it is
+// written to the gateway log so the deny window is still visible.
+func (c DenyAllClient) SubmitAudit(ctx context.Context, event AuditEvent) error {
+	event.Result = AuditResultDenied
+	event.OutcomeReason = AuditOutcomePolicyError
+	event.Reason = c.denialReason()
+	if c.AuditClient != nil {
+		if err := c.AuditClient.SubmitAudit(ctx, event); err != nil {
+			log.Logf("policy audit (deny-all) failed: %v; trigger=%s server=%s tool=%s reason=%s",
+				err, event.Trigger, event.ServerName, event.ToolName, event.Reason)
+			return err
+		}
+		return nil
+	}
+	log.Logf("policy audit (deny-all): trigger=%s server=%s tool=%s reason=%s",
+		event.Trigger, event.ServerName, event.ToolName, event.Reason)
+	return nil
+}
+
 // NewDefaultClient returns a policy client appropriate for the current context.
 func NewDefaultClient(ctx context.Context) Client {
 	if !desktop.IsRunningInDockerDesktop(ctx) {
@@ -107,7 +169,15 @@ func NewDefaultClient(ctx context.Context) Client {
 	}
 	// Check if governance feature is enabled
 	enabled, err := desktop.CheckFeatureFlagIsEnabled(ctx, "MCPGovernance")
-	if err != nil || !enabled {
+	if err != nil {
+		// Governance is configured but its state could not be read.
+		// That is not the same as governance being disabled: fail
+		// closed instead of installing the allow-all client.
+		log.Logf("MCP governance feature probe failed: %v; denying all policy checks", err)
+		return DenyAllClient{AuditClient: NewDesktopClient()}
+	}
+	if !enabled {
+		// Governance is explicitly disabled: no policy applies.
 		return NoopClient{}
 	}
 	// Log that governance is enabled (only when ON, silent when OFF)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
@@ -29,8 +30,7 @@ func CheckFeatureFlagIsEnabled(ctx context.Context, featureName string) (bool, e
 
 	features, err := getFeatures(ctx)
 	if err != nil {
-		//nolint:staticcheck
-		return false, errors.New("Docker Desktop is not running")
+		return false, fmt.Errorf("reading Docker Desktop feature flag %q: %w", featureName, err)
 	}
 
 	return isFeatureEnabled(featureName, features), nil
