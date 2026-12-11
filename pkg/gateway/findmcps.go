@@ -288,7 +288,8 @@ func bm25Strategy(g *Gateway) mcp.ToolHandler {
 		}
 
 		// Limit results
-		if len(scored) > params.Limit {
+		totalMatches := len(scored)
+		if totalMatches > params.Limit {
 			scored = scored[:params.Limit]
 		}
 
@@ -332,7 +333,7 @@ func bm25Strategy(g *Gateway) mcp.ToolHandler {
 
 		response := map[string]any{
 			"prompt":        params.Query,
-			"total_matches": len(results),
+			"total_matches": totalMatches,
 			"servers":       results,
 		}
 

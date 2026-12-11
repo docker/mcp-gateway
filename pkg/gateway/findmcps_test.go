@@ -141,6 +141,12 @@ func TestBM25Strategy(t *testing.T) {
 			expectedCount: 1,
 		},
 		{
+			name:          "total matches includes servers beyond the limit",
+			query:         "github file",
+			limit:         1,
+			expectedCount: 2,
+		},
+		{
 			name:          "rare term IDF boost",
 			query:         "slack",
 			limit:         10,
@@ -232,8 +238,8 @@ func TestBM25Strategy(t *testing.T) {
 				t.Fatalf("servers not found or wrong type: got %T", serversRaw)
 			}
 
-			if len(servers) != tt.expectedCount {
-				t.Errorf("expected %d servers, got %d", tt.expectedCount, len(servers))
+			if expectedServers := min(tt.expectedCount, tt.limit); len(servers) != expectedServers {
+				t.Errorf("expected %d servers, got %d", expectedServers, len(servers))
 			}
 
 			// Check first result if expected
