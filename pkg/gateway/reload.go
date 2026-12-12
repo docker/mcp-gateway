@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -72,6 +73,8 @@ func (g *Gateway) reloadConfiguration(ctx context.Context, configuration Configu
 	// Clear the tracking maps - we'll rebuild them
 	g.serverCapabilities = make(map[string]*ServerCapabilities)
 	g.toolRegistrations = make(map[string]ToolRegistration)
+	g.serverInstructions = make(map[string]string)
+	maps.Copy(g.serverInstructions, capabilities.Instructions)
 
 	// Add new capabilities and track them per server
 	for _, tool := range capabilities.Tools {
@@ -433,6 +436,15 @@ func (g *Gateway) reloadServerCapabilities(ctx context.Context, serverName strin
 	// from this map, so denied tools must not remain here.
 	g.serverAvailableCapabilities[serverName] = allowedServerCaps
 
+	if instructions, ok := newServerCaps.Instructions[serverName]; ok {
+		if g.serverInstructions == nil {
+			g.serverInstructions = make(map[string]string)
+		}
+		g.serverInstructions[serverName] = instructions
+	} else {
+		delete(g.serverInstructions, serverName)
+	}
+
 	// Update tool registrations for this server
 	// This happens regardless of activation so tools can be called via mcp-exec
 	if oldCaps != nil {
@@ -642,6 +654,7 @@ func (g *Gateway) removeServerConfiguration(_ context.Context, serverName string
 	// Update tracking with new capabilities
 	delete(g.serverCapabilities, serverName)
 	delete(g.serverAvailableCapabilities, serverName)
+	delete(g.serverInstructions, serverName)
 
 	return nil
 }

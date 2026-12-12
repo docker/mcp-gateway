@@ -3,8 +3,10 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"maps"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -21,6 +23,9 @@ type Capabilities struct {
 	Prompts           []PromptRegistration
 	Resources         []ResourceRegistration
 	ResourceTemplates []ResourceTemplateRegistration
+	// Instructions holds the non-empty "instructions" each MCP server
+	// returned from initialize, keyed by server name.
+	Instructions map[string]string
 }
 
 type ToolRegistration struct {
@@ -153,6 +158,10 @@ func (g *Gateway) listCapabilities(ctx context.Context, serverNames []string, cl
 				defer g.clientPool.ReleaseClient(client)
 
 				var capabilities Capabilities
+
+				if initResult := client.Session().InitializeResult(); initResult != nil && strings.TrimSpace(initResult.Instructions) != "" {
+					capabilities.Instructions = map[string]string{serverConfig.Name: initResult.Instructions}
+				}
 
 				tools, err := client.Session().ListTools(ctx, &mcp.ListToolsParams{})
 				if err != nil {
@@ -317,7 +326,9 @@ func (g *Gateway) listCapabilities(ctx context.Context, serverNames []string, cl
 	var allPrompts []PromptRegistration
 	var allResources []ResourceRegistration
 	var allResourceTemplates []ResourceTemplateRegistration
+	allInstructions := make(map[string]string)
 	for _, capabilities := range allCapabilities {
+		maps.Copy(allInstructions, capabilities.Instructions)
 		allTools = append(allTools, capabilities.Tools...)
 		allPrompts = append(allPrompts, capabilities.Prompts...)
 		allResources = append(allResources, capabilities.Resources...)
@@ -329,6 +340,7 @@ func (g *Gateway) listCapabilities(ctx context.Context, serverNames []string, cl
 		Prompts:           allPrompts,
 		Resources:         allResources,
 		ResourceTemplates: allResourceTemplates,
+		Instructions:      allInstructions,
 	}, nil
 }
 

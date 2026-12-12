@@ -76,6 +76,9 @@ type Gateway struct {
 	capabilitiesMu              sync.RWMutex
 	serverCapabilities          map[string]*ServerCapabilities
 	serverAvailableCapabilities map[string]*Capabilities
+	// serverInstructions holds the "instructions" each enabled MCP server
+	// returned from initialize, keyed by server name.
+	serverInstructions map[string]string
 
 	// Track all tool registrations for mcp-exec
 	toolRegistrations map[string]ToolRegistration
@@ -124,6 +127,7 @@ func NewGateway(config Config, docker docker.Client) *Gateway {
 		sessionCache:                make(map[*mcp.ServerSession]*ServerSessionCache),
 		serverCapabilities:          make(map[string]*ServerCapabilities),
 		serverAvailableCapabilities: make(map[string]*Capabilities),
+		serverInstructions:          make(map[string]string),
 		toolRegistrations:           make(map[string]ToolRegistration),
 		refreshingServers:           make(map[string]bool),
 	}
@@ -311,6 +315,9 @@ func (g *Gateway) Run(ctx context.Context) error {
 
 	// Add interceptor middleware to the server (includes telemetry)
 	middlewares := interceptors.Callbacks(g.LogCalls, g.BlockSecrets, g.OAuthInterceptorEnabled, parsedInterceptors)
+
+	// Forward the instructions of the enabled MCP servers to clients
+	middlewares = append(middlewares, g.instructionsMiddleware())
 
 	// Add profile loading middleware for initialize method
 	if g.UseProfiles {
