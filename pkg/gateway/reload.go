@@ -195,16 +195,21 @@ func (g *Gateway) reloadConfiguration(ctx context.Context, configuration Configu
 		)
 	}
 
-	// Resource templates are handled as regular resources in the new SDK
-	for _, template := range capabilities.ResourceTemplates {
-		// Convert ResourceTemplate to Resource
-		resource := &mcp.ResourceTemplate{
-			URITemplate: template.ResourceTemplate.URITemplate,
-			Name:        template.ResourceTemplate.Name,
-			Description: template.ResourceTemplate.Description,
-			MIMEType:    template.ResourceTemplate.MIMEType,
-		}
-		g.mcpServer.AddResourceTemplate(resource, template.Handler)
+	g.addResourceTemplates(capabilities.ResourceTemplates)
+
+	g.health.SetHealthy()
+
+	return nil
+}
+
+// addResourceTemplates registers resource templates with g.mcpServer and
+// tracks them per server. Each template is registered as the server listed it,
+// so its title, annotations, icons and _meta reach the client.
+// This function expects g.capabilitiesMu to be locked by the caller.
+func (g *Gateway) addResourceTemplates(templates []ResourceTemplateRegistration) {
+	for _, template := range templates {
+		resourceTemplate := template.ResourceTemplate
+		g.mcpServer.AddResourceTemplate(&resourceTemplate, template.Handler)
 
 		// Track by server
 		if g.serverCapabilities[template.ServerName] == nil {
@@ -212,13 +217,9 @@ func (g *Gateway) reloadConfiguration(ctx context.Context, configuration Configu
 		}
 		g.serverCapabilities[template.ServerName].ResourceTemplateURIs = append(
 			g.serverCapabilities[template.ServerName].ResourceTemplateURIs,
-			resource.URITemplate,
+			resourceTemplate.URITemplate,
 		)
 	}
-
-	g.health.SetHealthy()
-
-	return nil
 }
 
 // stringSliceToSet converts a slice to a map for efficient lookup
