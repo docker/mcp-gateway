@@ -364,10 +364,36 @@ func fetchAuthorizationServerMetadata(ctx context.Context, client *http.Client, 
 }
 
 func validateAuthorizationServerIssuer(expected, actual string) error {
-	if actual != expected {
+	if actual != expected && !sameOriginOnlyIssuer(expected, actual) {
 		return fmt.Errorf("authorization server metadata issuer %q does not match requested issuer %q", actual, expected)
 	}
 	return nil
+}
+
+// sameOriginOnlyIssuer reports whether two issuers are the same origin with no
+// path, written with and without the trailing slash ("https://as.example" and
+// "https://as.example/"). For http and https an empty path and "/" are the same
+// URL (RFC 3986 section 6.2.3), so this is the same identifier, not a looser
+// match. It matters when the gateway derives the issuer from the server's origin
+// (no protected resource metadata) and the authorization server advertises the
+// origin with a trailing slash (issue #647). Any non-empty path still has to
+// match exactly, so "https://as.example/tenant" never equals
+// "https://as.example/tenant/".
+func sameOriginOnlyIssuer(expected, actual string) bool {
+	e, err := url.Parse(expected)
+	if err != nil {
+		return false
+	}
+	a, err := url.Parse(actual)
+	if err != nil {
+		return false
+	}
+	originOnly := func(u *url.URL) bool {
+		return (u.Path == "" || u.Path == "/") && u.RawQuery == "" && u.Fragment == "" && u.User == nil && !u.ForceQuery
+	}
+	return originOnly(e) && originOnly(a) &&
+		e.Scheme == a.Scheme &&
+		strings.EqualFold(e.Host, a.Host)
 }
 
 func validateProtectedResource(expected, actual string) error {

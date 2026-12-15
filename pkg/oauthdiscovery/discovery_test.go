@@ -52,6 +52,34 @@ func TestValidateAuthorizationServerIssuer(t *testing.T) {
 	}
 }
 
+// An origin-only issuer is the same identifier with or without the trailing slash
+// (RFC 3986 section 6.2.3); anything with a path, another host, scheme or port,
+// userinfo, a query or a fragment is still a mismatch (issue #647).
+func TestValidateAuthorizationServerIssuerOriginTrailingSlash(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"https://auth.example.com", "https://auth.example.com/"},
+		{"https://auth.example.com/", "https://auth.example.com"},
+		{"https://AUTH.example.com", "https://auth.example.com/"},
+	} {
+		require.NoError(t, validateAuthorizationServerIssuer(pair[0], pair[1]), "%q vs %q", pair[0], pair[1])
+	}
+
+	for _, issuer := range []string{
+		"https://auth.example.com/tenant",
+		"https://auth.example.com:8443/",
+		"http://auth.example.com/",
+		"https://attacker.example/",
+		"https://user@auth.example.com/",
+		"https://auth.example.com/?x=1",
+		"https://auth.example.com/#f",
+		"https://auth.example.com.attacker.example/",
+	} {
+		err := validateAuthorizationServerIssuer("https://auth.example.com", issuer)
+		require.Error(t, err, issuer)
+		assert.Contains(t, err.Error(), "does not match requested issuer")
+	}
+}
+
 func TestBuildRFC9728WellKnownURLPreservesResourcePathAndQuery(t *testing.T) {
 	metadataURL, err := buildRFC9728WellKnownURL(
 		t.Context(),
